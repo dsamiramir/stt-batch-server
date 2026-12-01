@@ -103,6 +103,15 @@ class Settings(BaseSettings):
     # leaving only the delete-on-success path.
     cleanup_interval_sec: int = 3600
 
+    # --- watchdog ----------------------------------------------------------
+    # The listening socket can vanish while the process keeps running, which
+    # no restart can recover from on its own; app/watchdog.py explains why.
+    # Seconds between probes of our own port, 0 turns the watch off.
+    watchdog_interval_sec: float = 30.0
+    # Consecutive failed probes before the process gives up. More than one, so
+    # a momentary refusal under load cannot end a healthy server.
+    watchdog_strikes: int = 3
+
     # --- worker ------------------------------------------------------------
     poll_interval_sec: float = 5.0
     max_attempts: int = 2

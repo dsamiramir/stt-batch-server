@@ -17,6 +17,16 @@ LOG_FORMAT = "%(asctime)s %(levelname)-7s %(name)s | %(message)s"
 MAX_BYTES = 20 * 1024 * 1024
 BACKUPS = 3
 
+# uvicorn reads an unrecognised `loop` value as a dotted path to a loop
+# factory. ProactorEventLoop - its pick on Windows - closes the listening
+# socket for good the first time AcceptEx fails, and a client that aborts a
+# connection mid-handshake is enough to do it (app/watchdog.py has the full
+# story). SelectorEventLoop treats that as the false alarm it is. The
+# 512-socket ceiling it brings is no constraint for this server, and nothing
+# here drives subprocesses through the loop: app/gpu.py shells out with
+# subprocess.run, on the worker thread.
+WINDOWS_LOOP = "asyncio:SelectorEventLoop"
+
 
 def configure_logging(log_path: Path, level: int = logging.INFO) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -49,6 +59,7 @@ def main() -> None:
 
     from .config import settings
     from .main import app
+    from .watchdog import ListenerWatchdog
 
     settings.ensure_dirs()
     configure_logging(settings.data_dir / "server.log")
@@ -56,14 +67,29 @@ def main() -> None:
     log = logging.getLogger("stt.serve")
     log.info("=== starting on %s:%s ===", settings.host, settings.port)
 
-    uvicorn.run(
+    config = uvicorn.Config(
         app,
         host=settings.host,
         port=settings.port,
         access_log=False,
         # Keep uvicorn from replacing the logging we just set up.
         log_config=None,
+        loop=WINDOWS_LOOP if sys.platform == "win32" else "auto",
     )
+    server = uvicorn.Server(config)
+
+    if settings.watchdog_interval_sec > 0:
+        ListenerWatchdog(
+            server,
+            settings.host,
+            settings.port,
+            interval=settings.watchdog_interval_sec,
+            strikes=settings.watchdog_strikes,
+        ).start()
+    else:
+        log.warning("listener watchdog is off; a lost listener will go unnoticed")
+
+    server.run()
 
 
 if __name__ == "__main__":

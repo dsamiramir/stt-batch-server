@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -78,6 +79,9 @@ async def lifespan(app: FastAPI):
     state.engine = Engine(settings)
     state.worker = Worker(settings, state.store, state.engine)
     state.worker.start()
+    # Worth a line in the log: on Windows the loop decides whether a client
+    # that aborts a connection can take the listening socket down with it.
+    log.info("event loop: %s", type(asyncio.get_running_loop()).__name__)
     try:
         yield
     finally:

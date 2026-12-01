@@ -77,6 +77,43 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install_task.ps1
 `http://<서버IP>:8760/docs` 에서 OpenAPI 문서를 볼 수 있습니다.
 모델은 첫 잡이 들어올 때 내려받아 로드하고, 큐가 비면 `STT_MODEL_IDLE_UNLOAD_SEC` 후 VRAM을 반납합니다.
 
+## 죽은 리스너 감시와 재시작
+
+Windows에서는 **프로세스는 살아 있는데 리스닝 소켓만 사라지는** 고장이 납니다. asyncio의
+ProactorEventLoop는 AcceptEx가 실패하면 `Accept failed on a socket`만 남기고 리스닝 소켓을
+닫은 뒤 다시 바인드하지 않습니다. 클라이언트가 핸드셰이크 중간에 연결을 끊는 것만으로
+`[WinError 64]`가 올라와 이 경로를 탑니다. uvicorn은 이를 모르니 이벤트 루프는 계속 돌고
+워커는 큐를 계속 비우는데 아무도 서버에 닿지 못합니다. 2026-11-25에 이 상태로 19시간을
+보냈고, 그동안 `data/server.log`는 멀쩡해 보였습니다.
+
+그래서 두 겹으로 막습니다.
+
+- `app.serve`는 Windows에서 **SelectorEventLoop**로 돕니다. 클라이언트가 끊은 연결을 오탐으로
+  넘기고 리스너를 유지합니다. 시작 로그의 `event loop:` 줄에서 확인할 수 있습니다.
+- `app/watchdog.py`가 `STT_WATCHDOG_INTERVAL_SEC`(기본 30초)마다 자기 포트에 접속해 보고,
+  `STT_WATCHDOG_STRIKES`(기본 3회) 연속 실패하면 **프로세스를 끝냅니다.** 한 번의 접속 거부는
+  고장이 아니라 바쁜 서버의 accept 백로그일 수 있으니 연속 실패만 셉니다.
+
+프로세스를 끝내는 것이 핵심입니다. 이 고장에서는 예약 작업이 계속 `Running`으로 남고,
+`MultipleInstances=IgnoreNew`라 작업 스케줄러가 `0x800710E0`(요청 거부)로 새 인스턴스를
+거부합니다. 감시 체계가 5분마다 `Start-ScheduledTask`를 날려도 아무 일도 일어나지 않습니다.
+프로세스가 끝나면 작업이 `Ready`로 돌아가고 기존 재시작이 그대로 먹힙니다.
+
+재시작은 `scriptsestart_server.ps1` 로 합니다.
+
+```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File scriptsestart_server.ps1
+```
+
+인스턴스를 먼저 끊고, 남은 서버 프로세스를 **이 프로젝트 경로로 특정해 PID로** 정리한 뒤
+기동합니다. 이 PC에는 다른 프로젝트의 python 서버가 여러 개 떠 있으므로 이미지 이름으로는
+절대 죽이지 않습니다. `Stop-ScheduledTask`는 작업의 직계 자식(런처 powershell)만 죽이고,
+venv의 `python.exe`는 베이스 인터프리터를 다시 띄우는 트램폴린이라 실제로 서빙하는
+프로세스의 명령줄에는 프로젝트 경로가 없습니다. 부모를 타고 내려가지 않으면 그 프로세스가
+살아남아 새 인스턴스가 포트를 못 잡습니다(`run_server.ps1`은 포트가 쓰이면 조용히 종료합니다).
+
+Uptime Kuma 모니터의 `restart:` 디렉티브도 이 스크립트를 가리켜야 합니다.
+
 ## API
 
 | 메서드 | 경로 | 설명 |
